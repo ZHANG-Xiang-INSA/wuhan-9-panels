@@ -157,6 +157,9 @@ def setout_mat(idx, base):
     p = os.path.join(ROOT, 'site', 'textures', 'setout_board_%d.png' % idx)
     if os.path.exists(p):
         img = bpy.data.images.load(p, check_existing=True)
+        # packed into the .blend: it is downloaded on its own, without site/textures beside it,
+        # and an unpacked image opened as a pink backing with the setting-out missing
+        img.pack()
         img.colorspace_settings.name = 'sRGB'
         tex = nt.nodes.new('ShaderNodeTexImage')
         tex.image = img

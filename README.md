@@ -13,11 +13,12 @@
 的内容作站点根）。发布用的是**另一个只装这个项目的仓库**：本仓库的根是 `Documents\Claude\Projects`，
 还装着二十几个无关项目，不能整个推。发布副本里不含 `proposal/`（客户原始 PDF 与抽出的 mock-up，
 86 MB），所以 `panels9_sheet.py` 与 `proposal_compare.py` 在那边重跑需要先补回该目录。
-发布那个仓库用的本地副本当时放在会话临时文件夹里，现在已被系统清理损坏，再发布需要先从 GitHub
-重新 clone 一份。2026-12-20 按 git 哈希逐个比对过：线上 `main`（9a5199f，手机修复那一版）的 161 个文件里
-158 个与本地逐字节一致，其余 3 个是发布仓库自己的 `README.md`、`.gitattributes`、`.gitignore`。
+发布那个仓库用的本地副本放在会话临时文件夹里，2026-12-20 重新 clone 过一次，被系统清理后再发布要再
+clone 一份。2026-12-20 发布后逐个比对过：`main`（2704d93）的 171 个文件里 168 个与本地逐字节一致，其余
+3 个是发布仓库自己的 `README.md`、`.gitattributes`、`.gitignore`；线上网站（`gh-pages` 8fe9578）的 115 个
+文件从网址取回后，也全部与本地 `site/` 一致。
 
-本地这个大仓库跟踪本项目的 77 个文件（脚本、DXF、SVG、GLB、PDF、JSON 和网页代码）。总图 PNG、`.blend`、
+本地这个大仓库跟踪本项目的 87 个文件（脚本、DXF、SVG、GLB、PDF、JSON 和网页代码），其中 `_archive/` 和 `proposal/` 下的 8 个不发布。总图 PNG、`.blend`、
 渲染图与 webp、放线贴图和 zip 共 91 个文件被仓库根目录的 `.gitignore` 排除，这 91 个在 GitHub 的 `main`
 上都有副本，也可以按下面的生成链重出。`proposal/extracted/` 里抽出的提案图片既不在本地 git 里也没有上传，只存在这块硬盘上。
 

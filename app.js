@@ -168,7 +168,13 @@ const T = {
     foot2: (b) => `Board ${b.idx}   ${b.pieces.length} slips   ${b.types.length} types   ${b.clips.length} clip types`
   }
 };
-let lang = localStorage.getItem('wuhan-lang') || 'en';
+// Storage can throw rather than return null (private mode in some browsers, locked-down in-app
+// views), and at module level that stopped the whole page before a single card was drawn.
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* not remembered, nothing else lost */ } }
+};
+let lang = store.get('wuhan-lang') || 'en';
 const t = k => T[lang][k];
 
 /* =====================================================================
@@ -294,6 +300,11 @@ scene.add(key, fill, new THREE.HemisphereLight(0xffffff, 0xd8d2c4, 0.42 / L0));
 // 3:2 frame and 20.3 deg vertical.  three's fov is vertical, so this is what matches the still.
 const camera = new THREE.PerspectiveCamera(20.3, 1, 0.02, 200);
 const controls = new OrbitControls(camera, canvas);
+// On a touch screen the model is more than half the screen tall, and with OrbitControls' own
+// touch-action:none (set inline, so the stylesheet cannot override it) a page could not be scrolled
+// past it.  pan-y gives up-and-down to the page: a sideways drag still turns the model, a pinch still
+// zooms it, and the view buttons give the other angles.
+if (matchMedia('(pointer: coarse)').matches) canvas.style.touchAction = 'pan-y';
 controls.enableDamping = true; controls.dampingFactor = 0.08;
 controls.rotateSpeed = 0.85; controls.zoomSpeed = 0.9; controls.panSpeed = 0.7;
 // The page owns the wheel.  With OrbitControls holding it, a scroll anywhere over the stage zoomed
@@ -327,6 +338,16 @@ canvas.addEventListener('wheel', e => {
 // exposed so the check harness can prove ctrl+wheel is what moves the camera
 window.__camDist = () => camera.position.distanceTo(controls.target);
 window.__camPos = () => ({x: camera.position.x, y: camera.position.y, z: camera.position.z});
+// and that only the board on show is held, with its setting-out no larger than TEX_MAX
+window.__glInfo = () => {
+  let maxTex = 0;
+  for (const o of (cur ? cur.backing : []))
+    for (const m of [].concat(o.material)) {
+      const im = m.map && m.map.image;
+      if (im) maxTex = Math.max(maxTex, im.width, im.height);
+    }
+  return {boards: cache.size, textures: GL ? renderer.info.memory.textures : 0, maxTex};
+};
 
 // build_blender9.py exports yup, which leaves the board lying flat: the face normal (Blender +Z)
 // comes in as three +Y and the board's own up (Blender +Y) as three -Z.  The obvious fix was to
@@ -395,9 +416,58 @@ function load(idx) {
   if (cache.has(idx)) return cache.get(idx);
   const p = loader.loadAsync(`models/board_${idx}.glb`, e => {
     if (e.lengthComputable) barI.style.width = (e.loaded / e.total * 100) + '%';
-  }).then(g => prep(g.scene, idx));
+  }).then(async g => { await fitTextures(g.scene); return prep(g.scene, idx); });
   cache.set(idx, p);
   return p;
+}
+
+// The setting-out on the backing is drawn at 4088 px so that it reads in Blender.  Handed to WebGL at
+// that size it is 64 MB per board before mipmaps, and in software rendering the upload froze the page
+// for 34 s.  At 2048 every 9 mm label still reads, so the viewer scales it once, off the main thread,
+// before the board is first drawn.  The .blend and the GLB keep the full-size image.
+const TEX_MAX = 2048;
+async function shrink(im, w, h) {
+  try {
+    const b = await createImageBitmap(im, {resizeWidth: w, resizeHeight: h, resizeQuality: 'high',
+                                           premultiplyAlpha: 'none', colorSpaceConversion: 'none'});
+    if (b.width === w && b.height === h) return b;
+    b.close();                      // a browser that ignored the resize options: scale it below
+  } catch (e) { /* no createImageBitmap options here: scale it below */ }
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  c.getContext('2d').drawImage(im, 0, 0, w, h);
+  return c;
+}
+async function fitTextures(root) {
+  const jobs = [];
+  root.traverse(o => {
+    if (!o.isMesh) return;
+    for (const m of [].concat(o.material)) {
+      const tex = m && m.map, im = tex && tex.image;
+      if (!im || Math.max(im.width, im.height) <= TEX_MAX) continue;
+      const s = TEX_MAX / Math.max(im.width, im.height);
+      jobs.push(shrink(im, Math.round(im.width * s), Math.round(im.height * s)).then(small => {
+        if (im.close) im.close();
+        tex.image = small; tex.needsUpdate = true;
+      }));
+    }
+  });
+  await Promise.all(jobs);
+}
+
+// A board that is put away is let go of.  Kept, every board visited stayed on the GPU: worked out from
+// the image sizes, about 740 MB of setting-out textures after all nine, more than a phone browser
+// usually gives one page.  Coming back to it
+// reads the GLB again from the browser cache.  The slip, clip and mortar materials are shared between
+// boards (matCache) and are not touched; what goes is the board's own geometry and the materials it
+// arrived with, the backing's setting-out texture among them.
+function drop(c) {
+  cache.delete(c.idx);
+  for (const m of c.own) {
+    for (const v of Object.values(m)) if (v && v.isTexture) v.dispose();
+    m.dispose();
+  }
+  c.root.traverse(o => { if (o.isMesh) o.geometry.dispose(); });
 }
 
 function prep(root, idx) {
@@ -405,9 +475,11 @@ function prep(root, idx) {
   const codes = new Set(b.clips.map(c => c.code));
   const slips = [], clips = [];
   const backing = [];
+  const own = new Set();          // the materials the GLB brought, before paint() swaps any of them
   let mortar = null;
   root.traverse(o => {
     if (!o.isMesh) return;
+    for (const m of [].concat(o.material)) own.add(m);
     const n = o.name.replace(/^CLIP_/, '').replace(/\.\d+$/, '');
     const m = /^T(\d+)_/.exec(o.name);
     if (m) { o.userData = {kind: 'slip', ti: +m[1] - 1}; slips.push(o); }
@@ -430,7 +502,7 @@ function prep(root, idx) {
   for (const x of [box.min.x, box.max.x])
     for (const y of [box.min.y, box.max.y])
       for (const z of [box.min.z, box.max.z]) corners.push(new THREE.Vector3(x, y, z));
-  return {root, slips, clips, backing, mortar, centre, corners, span: Math.max(size.x, size.y)};
+  return {idx, root, slips, clips, backing, mortar, own, centre, corners, span: Math.max(size.x, size.y)};
 }
 
 /* =====================================================================
@@ -486,6 +558,12 @@ function goto(k, ms = 850) {
   const dir = dirOf(k);
   const target = cur.centre.clone().addScaledVector(dir, fitR(dir, k) * VIEWS[k].z);
   if (!ms) {
+    // A jump also drops any move still under way: a drag's leftover spin and an unfinished goto.
+    // The render loop is held while the stage is not live, so either would otherwise wait and
+    // play out on the next board at the first touch.  With damping off, update() spends the
+    // spin at once and clears it.
+    anim = null;
+    controls.enableDamping = false; controls.update(); controls.enableDamping = true;
     camera.position.copy(target); controls.target.copy(cur.centre); controls.update();
     return;
   }
@@ -573,8 +651,10 @@ async function show(idx, first) {
   if (!first) loadEl.classList.remove('gone');
   barI.style.width = cache.has(idx) ? '100%' : '0%';
   const m = await load(idx);
-  if (board.idx !== idx) return;
-  if (cur) scene.remove(cur.root);
+  // overtaken while it loaded: the reader has gone on to another board, so this one is let go of
+  // here, or it would stay in memory for the rest of the visit
+  if (board.idx !== idx) { if (m !== cur) drop(m); return; }
+  if (cur && cur !== m) { scene.remove(cur.root); drop(cur); }
   cur = m;
   scene.add(cur.root);
   controls.minDistance = cur.span * 0.16;
@@ -584,6 +664,10 @@ async function show(idx, first) {
   lastLede = lede_f();
   goto(view, 0);
   loadEl.classList.add('gone');
+  // Drawn once while still hidden, so the first touch finds the shaders compiled and the textures on
+  // the GPU.  Without it the first touch stalled 0.5 to 0.7 s on a desktop GPU.  Once per board, not
+  // the 60 a second that the render loop holds back until the stage is live.
+  if (GL && !live) { resize(); controls.update(); renderer.render(scene, camera); }
 }
 
 function goLive() { if (!live && GL) { live = true; stage.classList.add('live'); } }
@@ -997,22 +1081,32 @@ async function files() {
     ['downloads/board_comparison.pdf', t('f_cmp'), all],
     ['data/boards.json', t('f_json'), all]
   ];
-  $('#dlrows').innerHTML = (await Promise.all(F.map(async ([href, what, who]) => {
+  const rows = await Promise.all(F.map(async ([href, what, who]) => {
     return `<tr><td class="who">${who}</td><td class="f">${href.split('/').pop()}</td>
       <td>${what}</td>
       <td class="sz">${await size(href)}</td>
       <td class="go"><a href="${href}" download>${t('dl')}</a></td></tr>`;
-  }))).join('');
+  }));
+  // A board seen before has its sizes at once and a new one waits for the network, so after a quick
+  // A to B to A the table for B could land last and list B's files under A.
+  if (board !== b) return;
+  $('#dlrows').innerHTML = rows.join('');
   $('#dlsize').textContent = await size('downloads/wuhan-9-panels.zip');
 }
 
-async function size(href) {
-  try {
-    const r = await fetch(href, {method: 'HEAD'});
-    const n = +r.headers.get('content-length');
-    if (n) return n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.round(n / 1024) + ' KB';
-  } catch (e) { /* no headers over file:// */ }
-  return '';
+// A file's size does not change while the page is open, so each one is asked for once.  The table is
+// rebuilt on every board change, and it used to send all 18 HEAD requests again each time.
+const sizes = new Map();
+function size(href) {
+  if (!sizes.has(href)) sizes.set(href, (async () => {
+    try {
+      const r = await fetch(href, {method: 'HEAD'});
+      const n = +r.headers.get('content-length');
+      if (n) return n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.round(n / 1024) + ' KB';
+    } catch (e) { /* no headers over file:// */ }
+    return '';
+  })());
+  return sizes.get(href);
 }
 
 /* =====================================================================
@@ -1049,6 +1143,8 @@ canvas.addEventListener('pointerup', e => {
       row(t('i_qty'), `× ${c.qty ?? '—'}`);
   }
   insp.classList.add('show');
+  // on a phone the panel sits at the top of the model, which may be up under the sticky bar
+  if (matchMedia('(max-width: 900px)').matches) insp.scrollIntoView({block: 'nearest'});
 });
 
 /* =====================================================================
@@ -1109,7 +1205,7 @@ $('#lang').onclick = e => {
   const b = e.target.closest('button');
   if (!b || b.dataset.lang === lang) return;
   lang = b.dataset.lang;
-  localStorage.setItem('wuhan-lang', lang);
+  store.set('wuhan-lang', lang);
   paintStatic(); lede(); sections();
   boardCards();
 };
@@ -1180,6 +1276,10 @@ function openDoc(href, name) {
     // text at 68 % and fitting the height would put it at 18 %, which is the whole complaint -
     // showing all of it at once is exactly what makes it unreadable.  It opens readable and you
     // scroll, and Fit is one button away for anyone who wants the overview.
+    // A phone is the exception: at 1:1 a 390 px screen shows a quarter of the sheet's width and
+    // drops the reader in the middle of it, with no idea where they are.  There it opens at the
+    // full width, and a double tap or + goes to 1:1 on the part they want.
+    if (matchMedia('(max-width: 900px)').matches) { lbFitW(); return; }
     lbSet(1, false);
     lbpane.scrollTop = 0;
     lbpane.scrollLeft = Math.max(0, (lbimg.offsetWidth - lbpane.clientWidth) / 2);
@@ -1213,7 +1313,9 @@ function closeDoc() {
 }
 $('#lb .x').onclick = closeDoc;
 lb.onclick = e => { if (e.target === lb) closeDoc(); };
-lbimg.ondblclick = () => (lbScale > 0.99 ? lbFitW() : lbSet(1, true));
+// on the pane, not the image: the pane captures the pointer for dragging, so a mouse double click
+// is sent to the pane and never reached a handler on the image (a touch double tap still did)
+lbpane.ondblclick = () => (lbScale > 0.99 ? lbFitW() : lbSet(1, true));
 lbpane.addEventListener('wheel', e => {
   if (!e.ctrlKey && !e.metaKey) return;          // plain wheel scrolls the sheet, as it should
   e.preventDefault();
@@ -1283,8 +1385,13 @@ addEventListener('resize', () => {
 });
 let vis = true;
 new IntersectionObserver(es => vis = es[0].isIntersecting, {threshold: 0}).observe(canvas);
+// Until the first touch the canvas is transparent under the still, and drawing it 60 times a second
+// there only ran a phone's battery down.  In software rendering it was worse: the hidden frames
+// queued up and the first touch waited for all of them (22 s at 320 px once the board strip put the
+// model on the first screen).  So the loop draws nothing before the stage goes live; show() draws
+// the one frame that warms the GPU up.
 if (GL) renderer.setAnimationLoop(() => {
-  if (!vis || !cur) return;
+  if (!vis || !cur || !live) return;
   resize();
   if (anim) anim();
   if (Math.abs(exWant - explode) > 1e-5) {

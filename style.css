@@ -389,7 +389,10 @@ footer{
 @media(max-width:900px){
   .bar nav a.hs{display:none}
   .lede{max-width:none}
-  .inspect{display:none}
+  /* hidden here once, so a tap on a slip did nothing at all on a phone.  It now drops in over the
+     top of the model at full width; app.js scrolls it out from under the sticky bar if need be,
+     and the next tap on empty space takes it away */
+  .inspect{left:10px;right:10px;top:10px;width:auto;padding:11px 14px}
   .stage{height:auto;min-height:0}
   #gl{position:relative;height:56vh}
   #still{left:0;width:100%;height:56vh;padding:12px 4vw}
@@ -497,4 +500,48 @@ body.no-gl .exrow{display:none}
   .bar nav::-webkit-scrollbar{display:none}
   .bar nav a{white-space:nowrap;flex:0 0 auto}
   .langsw{flex:0 0 auto}
+}
+
+/* ---------------------------------------------------------------- phones, measured
+   Each rule answers one line of data/checks/phonecheck.py.  A desktop window wider than 900 px is
+   untouched: the width rules start at 900 and 640 px and the touch sizes need a coarse pointer. */
+
+/* a finger needs 44 px; the dock buttons were 20 to 32 */
+@media(pointer:coarse){
+  .seg button,.chip,.zoom button,.langsw button{min-height:44px}
+  .lbz button,.lb .x{min-height:44px;min-width:44px}
+  .bar{height:auto;min-height:var(--bar)}
+  /* touch-action on the model is set in app.js: OrbitControls writes its own inline */
+}
+
+@media(max-width:640px){
+  /* nine cards stacked one per row put the model five screens down; a strip you swipe keeps
+     every board one swipe away and the model just under it */
+  .bgrid{display:flex;overflow-x:auto;scroll-snap-type:x proximity;gap:10px;padding-bottom:6px;
+         overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch}
+  .bgrid .bcard{flex:0 0 min(44vw,190px);scroll-snap-align:start}
+  /* the dock: every group takes the full width and the buttons share it, so nothing runs off */
+  .dock .grp{flex:1 1 100%;min-width:0}
+  .dock .seg,.dock .zoom{width:100%}
+  .dock .seg button,.dock .zoom button{flex:1 1 0;padding-left:4px;padding-right:4px}
+  .chips{flex-wrap:wrap}
+  .chips .chip{flex:1 1 calc(50% - 5px);justify-content:center}
+  /* the board's five figures: the size alone on the first row, then two by two */
+  .stats{display:grid;grid-template-columns:1fr 1fr;gap:10px 16px}
+  .stats .stat:first-child{grid-column:1 / -1}
+  /* the column a reader came for stays on screen while the rest of the row scrolls under it */
+  .tbl .qty,.tbl .qth,.dl .go{position:sticky;right:0;z-index:1;background:var(--bg);
+                    box-shadow:-12px 0 10px -10px rgba(0,0,0,.22);transition:background .16s}
+  /* opaque so the row scrolls under it, so it has to carry the row's own tint as well */
+  .tbl tbody tr:hover .qty{background:var(--sink)}
+  .tbl tbody tr.sel .qty{background:#efe9df}
+  /* the drawing viewer keeps its way out and its download: the title goes, the link stays */
+  .lbbar a{display:inline-block;white-space:nowrap}
+  /* room for that at 320 px: the percentage and the 100% button go, a double tap gives 100% */
+  #lbpct,.lbz button[data-z="one"]{display:none}
+}
+
+/* a phone on its side: the model was a 218 px strip in the middle of the screen */
+@media(max-width:900px) and (orientation:landscape){
+  #gl,#still{height:calc(100vh - var(--bar) - 8px);height:calc(100svh - var(--bar) - 8px)}
 }
